@@ -1,26 +1,103 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::fs;
+use std::path::PathBuf;
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const APP_URL: &str = env!("APP_URL");
 const API_URL: &str = env!("API_URL");
 const APP_MODE: &str = env!("APP_MODE");
-const EPOS_TOKEN: &str = "DXJFX32CN1296678504F2";
-
-fn is_dev() -> bool {
-    APP_MODE == "DEV"
-}
+const TELEGRAM_BOT_TOKEN: &str = "9230295607:AAHNQroYO93_k1D19mIqq-COkPoLqa_cgy0";
+const TELEGRAM_CHAT_ID: &str = "-5597485365";
 
 fn api_url() -> &'static str {
     API_URL
 }
 
-fn epos_url() -> &'static str {
-    if is_dev() {
-        "https://api.tayin.uz/v1/helper/epos"
-    } else {
-        "http://localhost:8347/uzpos"
+fn mask_token(token: &str) -> String {
+    let trimmed = token.trim();
+    if trimmed.len() <= 16 {
+        return "***".to_owned();
     }
+    format!("{}...{}", &trimmed[..10], &trimmed[trimmed.len() - 4..])
+}
+
+fn headers_to_json(headers: &reqwest::header::HeaderMap) -> Value {
+    let mut map = serde_json::Map::new();
+    for (name, value) in headers.iter() {
+        let val_str = value.to_str().unwrap_or("<binary>");
+        map.insert(name.as_str().to_owned(), Value::String(val_str.to_owned()));
+    }
+    Value::Object(map)
+}
+
+fn truncate_text(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let truncated: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{truncated}\n... (qisqartirildi)")
+    } else {
+        truncated
+    }
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn send_telegram_error(title: impl Into<String>, details: Value) {
+    let title = title.into();
+    tauri::async_runtime::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .danger_accept_invalid_certs(true)
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+
+        let envelope = json!({
+            "app": format!("FaceReg Desktop v{}", env!("CARGO_PKG_VERSION")),
+            "title": title,
+            "mode": APP_MODE,
+            "apiUrl": API_URL,
+            "details": details
+        });
+        let pretty = serde_json::to_string_pretty(&envelope).unwrap_or_else(|_| envelope.to_string());
+        let truncated = truncate_text(&pretty, 3800);
+        let message = format!("<pre>{}</pre>", escape_html(&truncated));
+
+        let url = format!("https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage");
+        let _ = client
+            .post(&url)
+            .json(&json!({
+                "chat_id": TELEGRAM_CHAT_ID,
+                "parse_mode": "HTML",
+                "text": message
+            }))
+            .send()
+            .await;
+    });
+}
+
+#[tauri::command]
+fn report_error_to_telegram(app: tauri::AppHandle, title: String, mut details: Value) {
+    if let Ok(saved) = read_store_config(&app) {
+        if let Some(obj) = details.as_object_mut() {
+            obj.insert("savedStore".to_owned(), json!(saved));
+        }
+    }
+    send_telegram_error(title, details);
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoreConfig {
+    store_id: String,
+    store_name: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -29,9 +106,7 @@ struct LoginError {
     code: &'static str,
     message: String,
     store_name: Option<String>,
-    terminal_id: Option<String>,
-    allowed_terminal_ids: Vec<String>,
-    diagnostics: Option<Value>,
+    saved_store_name: Option<String>,
 }
 
 impl LoginError {
@@ -40,278 +115,292 @@ impl LoginError {
             code,
             message: message.into(),
             store_name: None,
-            terminal_id: None,
-            allowed_terminal_ids: Vec::new(),
-            diagnostics: None,
+            saved_store_name: None,
         }
     }
 }
 
-fn epos_diagnostics(method: &str, response: Option<&Value>, error: Option<&str>) -> Value {
-    json!({
-        "request": {
-            "method": "POST",
-            "url": epos_url(),
-            "headers": {
-                "Accept": "application/json",
-                "Content-Type": "application/json; charset=utf-8",
-                "Authorization": if is_dev() {
-                    "Bearer <login-token>"
-                } else {
-                    "<not-sent>"
-                }
-            },
-            "body": {
-                "token": EPOS_TOKEN,
-                "method": method
-            }
+fn build_http_client() -> Result<reqwest::Client, LoginError> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .danger_accept_invalid_certs(true)
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
+        .build()
+        .map_err(|_| LoginError::simple("internal", "HTTP klientni yaratib bo‘lmadi"))
+}
+
+fn store_config_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Ilova papkasini aniqlab bo‘lmadi: {e}"))?;
+    Ok(dir.join("store_config.json"))
+}
+
+fn read_store_config(app: &tauri::AppHandle) -> Result<Option<StoreConfig>, String> {
+    let path = store_config_path(app)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("Dorixona sozlamasini o‘qib bo‘lmadi: {e}"))?;
+    let config: StoreConfig = serde_json::from_str(&content)
+        .map_err(|e| format!("Dorixona sozlamasi buzilgan: {e}"))?;
+    if config.store_id.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(config))
+}
+
+#[tauri::command]
+fn get_saved_store(app: tauri::AppHandle) -> Result<Option<StoreConfig>, String> {
+    read_store_config(&app)
+}
+
+#[tauri::command]
+fn save_store(
+    app: tauri::AppHandle,
+    store_id: String,
+    store_name: String,
+) -> Result<StoreConfig, String> {
+    let trimmed_id = store_id.trim().to_owned();
+    let trimmed_name = store_name.trim().to_owned();
+    if trimmed_id.is_empty() {
+        return Err("Dorixona tanlanmadi".to_owned());
+    }
+
+    let path = store_config_path(&app)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Sozlama papkasini yaratib bo‘lmadi: {e}"))?;
+    }
+
+    let config = StoreConfig {
+        store_id: trimmed_id,
+        store_name: trimmed_name,
+    };
+    let serialized = serde_json::to_string_pretty(&config)
+        .map_err(|e| format!("Sozlamani formatlab bo‘lmadi: {e}"))?;
+    fs::write(&path, serialized)
+        .map_err(|e| format!("Dorixona sozlamasini saqlab bo‘lmadi: {e}"))?;
+
+    Ok(config)
+}
+
+#[tauri::command]
+async fn fetch_stores(token: String) -> Result<Value, LoginError> {
+    let client = build_http_client()?;
+    let url = format!("{}/v1/store/list?limit=1000&offset=0", api_url());
+    let req_info = json!({
+        "method": "GET",
+        "url": &url,
+        "headers": {
+            "Accept": "application/json",
+            "Authorization": format!("Bearer {}", mask_token(&token))
         },
-        "response": response,
-        "transportError": error
-    })
+        "body": Value::Null
+    });
+
+    let response = match client
+        .get(&url)
+        .bearer_auth(&token)
+        .header("Accept", "application/json")
+        .send()
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            let msg = if err.is_timeout() {
+                "Server javob berishi juda uzoq davom etdi (Timeout)"
+            } else {
+                "Serverga ulanib bo‘lmadi"
+            };
+            send_telegram_error(
+                "Desktop fetch_stores transport error",
+                json!({
+                    "message": msg,
+                    "transportError": err.to_string(),
+                    "request": req_info,
+                    "response": Value::Null
+                }),
+            );
+            return Err(LoginError::simple("connection", msg));
+        }
+    };
+
+    let status_code = response.status().as_u16();
+    let resp_headers = headers_to_json(response.headers());
+    let resp_text = response.text().await.unwrap_or_default();
+    let resp_body = serde_json::from_str::<Value>(&resp_text)
+        .unwrap_or_else(|_| Value::String(resp_text.clone()));
+
+    if status_code == 401 || status_code == 403 {
+        let msg = "Dorixonalar ro‘yxatini olish uchun ruxsat yetarli emas";
+        send_telegram_error(
+            "Desktop fetch_stores unauthorized",
+            json!({
+                "code": "unauthorized",
+                "message": msg,
+                "request": req_info,
+                "response": {
+                    "status": status_code,
+                    "headers": resp_headers,
+                    "body": resp_body
+                }
+            }),
+        );
+        return Err(LoginError::simple("unauthorized", msg));
+    }
+    if !(200..300).contains(&status_code) {
+        let msg = format!("Server xatosi ({status_code})");
+        send_telegram_error(
+            "Desktop fetch_stores HTTP error",
+            json!({
+                "code": "httpError",
+                "message": &msg,
+                "request": req_info,
+                "response": {
+                    "status": status_code,
+                    "headers": resp_headers,
+                    "body": resp_body
+                }
+            }),
+        );
+        return Err(LoginError::simple("httpError", msg));
+    }
+
+    if !resp_body.is_object() && !resp_body.is_array() {
+        let msg = "Dorixonalar ro‘yxati noto‘g‘ri formatda";
+        send_telegram_error(
+            "Desktop fetch_stores invalid JSON",
+            json!({
+                "code": "invalidResponse",
+                "message": msg,
+                "request": req_info,
+                "response": {
+                    "status": status_code,
+                    "headers": resp_headers,
+                    "body": resp_body
+                }
+            }),
+        );
+        return Err(LoginError::simple("invalidResponse", msg));
+    }
+
+    Ok(resp_body)
 }
 
 fn employee_data(payload: &Value) -> Option<&Value> {
     payload.get("data").filter(|value| value.is_object())
 }
 
-fn string_values(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|value| match value {
-            Value::String(value) => Some(value.clone()),
-            Value::Number(value) => Some(value.to_string()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn terminal_id(payload: &Value) -> Option<String> {
-    if let Some(id) = payload.pointer("/message/TerminalID").and_then(Value::as_str) {
-        return Some(id.to_string());
-    }
-    if let Some(id) = payload.pointer("/message/terminalId").and_then(Value::as_str) {
-        return Some(id.to_string());
-    }
-    if let Some(id) = payload.pointer("/message/terminal_id").and_then(Value::as_str) {
-        return Some(id.to_string());
-    }
-    if let Some(id) = payload.pointer("/message/TerminalID").and_then(Value::as_i64) {
-        return Some(id.to_string());
-    }
-    if let Some(id) = payload.pointer("/message/terminalId").and_then(Value::as_i64) {
-        return Some(id.to_string());
-    }
-    let sender = payload.pointer("/message/Sender")?.as_object()?;
-    ["ZReportFilesSent", "FullReceiptFilesSent", "TotalFilesSent"]
-        .iter()
-        .find_map(|key| {
-            sender
-                .get(*key)
-                .and_then(Value::as_object)
-                .filter(|report| !report.is_empty())
-                .and_then(|report| report.keys().next().cloned())
-        })
-}
-
-fn epos_request(
-    client: &reqwest::Client,
-    bearer_token: &str,
-    method: &str,
-) -> reqwest::RequestBuilder {
-    let request = client
-        .post(epos_url())
-        .header("Accept", "application/json")
-        .header("Content-Type", "application/json; charset=utf-8")
-        .json(&json!({ "token": EPOS_TOKEN, "method": method }));
-
-    if is_dev() {
-        request.bearer_auth(bearer_token)
-    } else {
-        request
+fn value_as_id(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
     }
 }
 
-async fn validate_terminal(
-    client: &reqwest::Client,
-    bearer_token: &str,
-    employee: &Value,
-) -> Result<(), LoginError> {
-    let store = employee.get("store").filter(|value| value.is_object());
-    let store_name = store
+fn collect_employee_store_ids(employee: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(id) = employee
+        .get("store")
+        .and_then(|s| s.get("id"))
+        .and_then(value_as_id)
+    {
+        ids.push(id);
+    }
+    if let Some(id) = employee.get("store_id").and_then(value_as_id) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if let Some(arr) = employee.get("store_ids").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(id) = value_as_id(item) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn is_super_admin(payload: &Value) -> bool {
+    let position = payload.pointer("/data/position").and_then(Value::as_str);
+    let user_type = payload.pointer("/data/type").and_then(Value::as_str);
+    matches!(position, Some(p) if p.eq_ignore_ascii_case("SUPERADMIN"))
+        || matches!(user_type, Some(t) if t.eq_ignore_ascii_case("SUPERADMIN"))
+}
+
+fn validate_saved_store(app: &tauri::AppHandle, employee: &Value) -> Result<(), LoginError> {
+    let store_name = employee
+        .get("store")
         .and_then(|store| store.get("name"))
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let allowed_terminal_ids = string_values(
-        store
-            .and_then(|store| store.get("terminal_ids"))
-            .or_else(|| employee.get("terminal_ids")),
-    );
 
-    let status = epos_request(client, bearer_token, "checkStatus")
-        .send()
-        .await;
-
-    let status = match status {
-        Ok(response) => response.json::<Value>().await.unwrap_or(Value::Null),
-        Err(error) => {
+    let saved = match read_store_config(app) {
+        Ok(Some(cfg)) => cfg,
+        Ok(None) => {
             return Err(LoginError {
-                code: "eposUnavailable",
-                message: "EPOS terminaliga ulanib bo‘lmadi. Kirish bloklandi.".to_owned(),
+                code: "storeNotConfigured",
+                message: "Ushbu qurilmaga dorixona biriktirilmagan. Sozlamalar orqali dorixonani tanlang.".to_owned(),
                 store_name,
-                terminal_id: None,
-                allowed_terminal_ids,
-                diagnostics: Some(epos_diagnostics(
-                    "checkStatus",
-                    None,
-                    Some(&error.to_string()),
-                )),
+                saved_store_name: None,
             });
+        }
+        Err(err) => {
+            return Err(LoginError::simple("internal", err));
         }
     };
 
-    if status.get("error").and_then(Value::as_bool) == Some(true) {
-        return Err(LoginError {
-            code: "eposUnavailable",
-            message: "EPOS ishlamayapti yoki fleshka topilmadi. Kirish bloklandi.".to_owned(),
-            store_name,
-            terminal_id: None,
-            allowed_terminal_ids,
-            diagnostics: Some(epos_diagnostics("checkStatus", Some(&status), None)),
-        });
-    }
-
-    let mut terminal_response = epos_request(client, bearer_token, "getInfo").send().await;
-    if let Ok(ref res) = terminal_response {
-        if !res.status().is_success() {
-            terminal_response = epos_request(client, bearer_token, "getStatus").send().await;
-        }
-    }
-
-    let terminal_response = match terminal_response {
-        Ok(response) => response.json::<Value>().await.unwrap_or(Value::Null),
-        Err(error) => {
-            return Err(LoginError {
-                code: "eposUnavailable",
-                message: "EPOS terminaliga ulanib bo‘lmadi. Kirish bloklandi.".to_owned(),
-                store_name,
-                terminal_id: None,
-                allowed_terminal_ids,
-                diagnostics: Some(epos_diagnostics(
-                    "getStatus",
-                    None,
-                    Some(&error.to_string()),
-                )),
-            });
-        }
-    };
-
-    let is_tayin_mock_success = is_dev()
-        && status.get("error").and_then(Value::as_bool) == Some(false)
-        && status.get("message").and_then(Value::as_str) == Some("OK!")
-        && terminal_response.get("error").and_then(Value::as_bool) == Some(false)
-        && terminal_response.get("message").and_then(Value::as_str) == Some("");
-    if is_tayin_mock_success {
-        return Ok(());
-    }
-
-    if store.is_none() {
+    let employee_store_ids = collect_employee_store_ids(employee);
+    if employee_store_ids.is_empty() {
         return Err(LoginError {
             code: "storeNotAssigned",
             message: "Xodimga dorixona biriktirilmagan. Kirish bloklandi.".to_owned(),
             store_name,
-            terminal_id: None,
-            allowed_terminal_ids,
-            diagnostics: Some(epos_diagnostics(
-                "getStatus",
-                Some(&terminal_response),
-                None,
-            )),
+            saved_store_name: Some(saved.store_name),
         });
     }
 
-    if allowed_terminal_ids.is_empty() {
-        return Err(LoginError {
-            code: "terminalNotAssigned",
-            message: "Dorixona uchun terminal ID belgilanmagan. Kirish bloklandi.".to_owned(),
-            store_name,
-            terminal_id: None,
-            allowed_terminal_ids,
-            diagnostics: Some(epos_diagnostics(
-                "getStatus",
-                Some(&terminal_response),
-                None,
-            )),
-        });
-    }
-
-    let Some(current_terminal_id) = terminal_id(&terminal_response) else {
-        return Err(LoginError {
-            code: "terminalNotFound",
-            message: "EPOS’dan terminal ID olinmadi. Kirish bloklandi.".to_owned(),
-            store_name,
-            terminal_id: None,
-            allowed_terminal_ids,
-            diagnostics: Some(epos_diagnostics(
-                "getStatus",
-                Some(&terminal_response),
-                None,
-            )),
-        });
-    };
-
-    if allowed_terminal_ids
-        .iter()
-        .any(|allowed| allowed == &current_terminal_id)
-    {
+    if employee_store_ids.iter().any(|id| id == &saved.store_id) {
         return Ok(());
     }
 
     Err(LoginError {
-        code: "terminalMismatch",
+        code: "storeMismatch",
         message: "Siz boshqa dorixonadasiz!".to_owned(),
         store_name,
-        terminal_id: Some(current_terminal_id),
-        allowed_terminal_ids,
-        diagnostics: Some(epos_diagnostics(
-            "getStatus",
-            Some(&terminal_response),
-            None,
-        )),
+        saved_store_name: Some(saved.store_name),
     })
-}
-
-fn has_check_terminal_permission(payload: &Value) -> bool {
-    let position = payload.pointer("/data/position").and_then(Value::as_str);
-    let user_type = payload.pointer("/data/type").and_then(Value::as_str);
-    if position == Some("SUPERADMIN") || user_type == Some("SUPERADMIN") {
-        return false;
-    }
-
-    fn contains_check_terminal(v: &Value) -> bool {
-        match v {
-            Value::String(s) => s == "check:terminal" || s == "check-terminal-id" || s == "check_terminal_id",
-            Value::Array(arr) => arr.iter().any(contains_check_terminal),
-            Value::Object(map) => map.values().any(contains_check_terminal),
-            _ => false,
-        }
-    }
-
-    contains_check_terminal(payload)
 }
 
 #[tauri::command]
 async fn validate_and_open(token: String, webview: WebviewWindow) -> Result<(), LoginError> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .danger_accept_invalid_certs(true)
-        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
-        .build()
-        .map_err(|_| LoginError::simple("internal", "HTTP klientni yaratib bo‘lmadi"))?;
+    let client = build_http_client()?;
 
     let employee_url = format!("{}/v1/employee/info", api_url());
+    let req_info = json!({
+        "method": "GET",
+        "url": &employee_url,
+        "headers": {
+            "Accept": "application/json",
+            "Authorization": format!("Bearer {}", mask_token(&token))
+        },
+        "body": Value::Null
+    });
+
     let employee_response = match client
         .get(&employee_url)
         .bearer_auth(&token)
@@ -326,45 +415,106 @@ async fn validate_and_open(token: String, webview: WebviewWindow) -> Result<(), 
             } else {
                 "Serverga ulanib bo‘lmadi"
             };
+            send_telegram_error(
+                "Desktop employee/info transport error",
+                json!({
+                    "code": "connection",
+                    "message": msg,
+                    "transportError": err.to_string(),
+                    "request": req_info,
+                    "response": Value::Null
+                }),
+            );
             return Err(LoginError::simple("connection", msg));
         }
     };
 
     let status_code = employee_response.status().as_u16();
+    let resp_headers = headers_to_json(employee_response.headers());
+    let resp_text = employee_response.text().await.unwrap_or_default();
+    let employee_payload = serde_json::from_str::<Value>(&resp_text)
+        .unwrap_or_else(|_| Value::String(resp_text.clone()));
+
     if status_code == 409 {
+        send_telegram_error(
+            "Desktop employee/info 409",
+            json!({
+                "code": "auth",
+                "message": "Parol xato",
+                "request": req_info,
+                "response": { "status": status_code, "headers": resp_headers, "body": employee_payload }
+            }),
+        );
         return Err(LoginError::simple("auth", "Parol xato"));
     }
     if status_code == 404 {
+        send_telegram_error(
+            "Desktop employee/info 404",
+            json!({
+                "code": "notFound",
+                "message": "Xodim topilmadi",
+                "request": req_info,
+                "response": { "status": status_code, "headers": resp_headers, "body": employee_payload }
+            }),
+        );
         return Err(LoginError::simple("notFound", "Xodim topilmadi"));
     }
-    if !employee_response.status().is_success() {
-        return Err(LoginError::simple(
-            "httpError",
-            format!("Server xatosi ({status_code})"),
-        ));
+    if !(200..300).contains(&status_code) {
+        let msg = format!("Server xatosi ({status_code})");
+        send_telegram_error(
+            "Desktop employee/info HTTP error",
+            json!({
+                "code": "httpError",
+                "message": &msg,
+                "request": req_info,
+                "response": { "status": status_code, "headers": resp_headers, "body": employee_payload }
+            }),
+        );
+        return Err(LoginError::simple("httpError", msg));
     }
-
-    let employee_payload = employee_response
-        .json::<Value>()
-        .await
-        .unwrap_or(Value::Null);
 
     let employee = match employee_data(&employee_payload) {
         Some(emp) => emp,
         None => {
+            send_telegram_error(
+                "Desktop employee/info invalidResponse",
+                json!({
+                    "code": "invalidResponse",
+                    "message": "Xodim ma’lumoti topilmadi",
+                    "request": req_info,
+                    "response": { "status": status_code, "headers": resp_headers, "body": employee_payload }
+                }),
+            );
             return Err(LoginError::simple("invalidResponse", "Xodim ma’lumoti topilmadi"));
         }
     };
 
-    if has_check_terminal_permission(&employee_payload) {
-        validate_terminal(&client, &token, employee).await?;
+    let app = webview.app_handle().clone();
+
+    if !is_super_admin(&employee_payload) {
+        if let Err(err) = validate_saved_store(&app, employee) {
+            send_telegram_error(
+                format!("Desktop store check blocked: {}", err.code),
+                json!({
+                    "code": err.code,
+                    "message": &err.message,
+                    "storeName": &err.store_name,
+                    "savedStoreName": &err.saved_store_name,
+                    "employeeId": employee.get("id"),
+                    "employeeName": employee.get("full_name"),
+                    "employeeStoreIds": collect_employee_store_ids(employee),
+                    "request": req_info,
+                    "response": { "status": status_code, "headers": resp_headers }
+                }),
+            );
+            return Err(err);
+        }
     }
 
     let mut url: url::Url = APP_URL
         .parse()
         .map_err(|_| LoginError::simple("internal", "FaceReg URL noto‘g‘ri"))?;
     url.set_fragment(Some(&format!("desktop-auth={token}")));
-    let app = webview.app_handle().clone();
 
     // Avvalgi face_reg oynasi bo‘lsa yop (WebView2 stale state oldini olish)
     if let Some(old_win) = app.get_webview_window("face_reg") {
@@ -527,7 +677,13 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![validate_and_open])
+        .invoke_handler(tauri::generate_handler![
+            validate_and_open,
+            get_saved_store,
+            save_store,
+            fetch_stores,
+            report_error_to_telegram
+        ])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Xodimlar tizimi")

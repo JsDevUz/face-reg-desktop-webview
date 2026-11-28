@@ -28,7 +28,7 @@
       }
 
       body { min-width: 320px; }
-      button, input { font: inherit; }
+      button, input, select { font: inherit; }
 
       .auth-page {
         width: 100vw;
@@ -39,6 +39,7 @@
       }
 
       .auth-card {
+        position: relative;
         width: min(100%, 420px);
         display: flex;
         flex-direction: column;
@@ -48,6 +49,60 @@
         border-radius: 20px;
         background: var(--bg-elevated);
         box-shadow: 0 18px 50px rgba(28, 39, 60, 0.1);
+      }
+
+      .settings-trigger {
+        position: absolute;
+        top: 18px;
+        right: 18px;
+        width: 38px;
+        height: 38px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: #f8fafc;
+        color: var(--text-dim);
+        cursor: pointer;
+        transition: border-color 150ms, color 150ms, background 150ms;
+      }
+
+      .settings-trigger:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+        background: #eff4ff;
+      }
+
+      .settings-trigger svg {
+        width: 18px;
+        height: 18px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      .device-store-pill {
+        align-self: center;
+        padding: 6px 12px;
+        border-radius: 999px;
+        background: #f1f5f9;
+        color: #475569;
+        font-size: 0.82rem;
+        font-weight: 600;
+        text-align: center;
+      }
+
+      .device-store-pill.is-set {
+        background: #ecfdf5;
+        color: #047857;
+      }
+
+      .device-store-pill.is-unset {
+        background: #fff7ed;
+        color: #c2410c;
       }
 
       .auth-logo {
@@ -71,7 +126,8 @@
         font-weight: 600;
       }
 
-      .auth-field input {
+      .auth-field input,
+      .auth-field select {
         width: 100%;
         padding: 13px 14px;
         border: 1px solid var(--border-strong);
@@ -82,7 +138,8 @@
         transition: border-color 150ms, box-shadow 150ms;
       }
 
-      .auth-field input:focus {
+      .auth-field input:focus,
+      .auth-field select:focus {
         border-color: var(--accent);
         box-shadow: 0 0 0 3px rgba(91, 140, 255, 0.15);
       }
@@ -134,8 +191,49 @@
 
       .auth-submit:disabled { cursor: not-allowed; opacity: 0.65; }
 
+      .auth-secondary {
+        min-height: 44px;
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        background: #fff;
+        color: var(--text);
+        cursor: pointer;
+        font-weight: 600;
+      }
+
+      .auth-secondary:hover {
+        background: #f8fafc;
+      }
+
+      .auth-success {
+        display: none;
+        margin: -6px 0 0;
+        color: #047857;
+        font-size: 0.9rem;
+        font-weight: 600;
+      }
+
+      .auth-success.visible { display: block; }
+
+      .settings-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .settings-actions {
+        display: flex;
+        gap: 10px;
+      }
+
+      .settings-actions > button {
+        flex: 1;
+      }
+
       .blocked-card { width: min(100%, 560px); }
-      .blocked-card[hidden], .auth-card[hidden] { display: none; }
+      .blocked-card[hidden],
+      .auth-card[hidden],
+      .settings-stack[hidden] { display: none; }
       .blocked-title { margin: 0; font-size: 28px; line-height: 36px; }
       .store-badge {
         margin: -8px 0 0;
@@ -160,6 +258,19 @@
   <body>
     <main class="auth-page">
       <form class="auth-card" id="login-form">
+        <button
+          class="settings-trigger"
+          id="open-settings-btn"
+          type="button"
+          title="Sozlamalar"
+          aria-label="Sozlamalar"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+
         <svg class="auth-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-label="Xodimlar tizimi">
           <rect width="512" height="512" rx="112" fill="#0f172a"/>
           <circle cx="256" cy="220" r="104" fill="none" stroke="#22d3ee" stroke-width="34"/>
@@ -170,6 +281,8 @@
           <h1>Tizimga kirish</h1>
           <p>Davom etish uchun telefon raqamingiz va parolingizni kiriting</p>
         </div>
+
+        <div class="device-store-pill" id="login-store-badge">Dorixona tekshirilmoqda...</div>
 
         <label class="auth-field">
           <span>Telefon raqami</span>
@@ -209,6 +322,94 @@
         <p class="blocked-message" id="blocked-message"></p>
         <button class="auth-submit" id="back-to-login" type="button">
           Login sahifasiga qaytish
+        </button>
+      </section>
+
+      <form class="auth-card" id="settings-password-card" hidden>
+        <div class="auth-heading">
+          <h1>Sozlamalar</h1>
+          <p>Davom etish uchun maxsus parolni kiriting</p>
+        </div>
+
+        <label class="auth-field">
+          <span>Parol</span>
+          <input
+            id="settings-password-input"
+            type="password"
+            placeholder="Sozlama parolini kiriting"
+          />
+        </label>
+
+        <p class="auth-error" id="settings-password-error" role="alert"></p>
+
+        <div class="settings-actions">
+          <button class="auth-secondary" id="settings-password-cancel" type="button">Bekor qilish</button>
+          <button class="auth-submit" id="settings-password-submit" type="submit">Kirish</button>
+        </div>
+      </form>
+
+      <section class="auth-card" id="settings-card" hidden>
+        <div class="auth-heading">
+          <h1>Dorixona sozlamalari</h1>
+          <p>Ushbu kompyuter qaysi dorixonaga o‘rnatilganini tanlang</p>
+        </div>
+
+        <div class="device-store-pill" id="current-saved-store">Dorixona tanlanmagan</div>
+
+        <form class="settings-stack" id="settings-auth-form">
+          <p style="margin:0;color:var(--text-dim);font-size:0.9rem;line-height:1.4;">
+            Dorixonalar ro‘yxatini yuklash uchun administrator hisobi bilan kiring:
+          </p>
+          <label class="auth-field">
+            <span>Admin telefon raqami</span>
+            <input
+              id="admin-phone"
+              type="tel"
+              inputmode="numeric"
+              value="+998"
+              placeholder="+998 90 123 45 67"
+            />
+          </label>
+          <label class="auth-field">
+            <span>Admin paroli</span>
+            <input
+              id="admin-password"
+              type="password"
+              placeholder="Parolni kiriting"
+            />
+          </label>
+          <p class="auth-error" id="settings-auth-error" role="alert"></p>
+          <button class="auth-submit" id="admin-login-btn" type="submit">Dorixonalarni yuklash</button>
+        </form>
+
+        <div class="settings-stack" id="settings-store-section" hidden>
+          <label class="auth-field">
+            <span>Qidirish</span>
+            <input
+              id="store-search"
+              type="text"
+              placeholder="Dorixona nomi bo‘yicha qidirish..."
+            />
+          </label>
+
+          <label class="auth-field">
+            <span>Dorixona</span>
+            <select id="store-select">
+              <option value="">Dorixonani tanlang...</option>
+            </select>
+          </label>
+
+          <p class="auth-error" id="settings-store-error" role="alert"></p>
+          <p class="auth-success" id="settings-store-success" role="status"></p>
+
+          <div class="settings-actions">
+            <button class="auth-secondary" id="refresh-stores-btn" type="button">Yangilash</button>
+            <button class="auth-submit" id="save-store-btn" type="button">Saqlash</button>
+          </div>
+        </div>
+
+        <button class="auth-secondary" id="settings-back-btn" type="button">
+          Kirish sahifasiga qaytish
         </button>
       </section>
     </main>

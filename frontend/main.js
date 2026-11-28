@@ -2,8 +2,51 @@ import axios, { isAxiosError } from "axios";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 
-const APP_MODE = __APP_MODE__;
 const API_BASE_URL = __API_BASE_URL__;
+const SETTINGS_PASSWORD = "@pharma1!";
+const LOCAL_STORE_FALLBACK_KEY = "face_reg_desktop_saved_store";
+const TELEGRAM_BOT_TOKEN = "9230295607:AAHNQroYO93_k1D19mIqq-COkPoLqa_cgy0";
+const TELEGRAM_CHAT_ID = "-5597485365";
+
+function headersToObject(headers) {
+  if (!headers) return {};
+  if (typeof headers.entries === "function") {
+    return Object.fromEntries(headers.entries());
+  }
+  return { ...headers };
+}
+
+function reportTelegramError(title, details) {
+  try {
+    if (isTauri()) {
+      void invoke("report_error_to_telegram", { title, details }).catch(() => {});
+      return;
+    }
+    const envelope = {
+      app: "FaceReg Desktop Web",
+      title,
+      apiUrl: API_BASE_URL,
+      details,
+    };
+    const jsonText = JSON.stringify(envelope, null, 2).slice(0, 3800);
+    const escaped = jsonText
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    void fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: TELEGRAM_CHAT_ID,
+        parse_mode: "HTML",
+        text: `<pre>${escaped}</pre>`,
+      }),
+    }).catch(() => {});
+  } catch {
+    // ignore logger failure
+  }
+}
+
 const client = axios.create({
   baseURL: API_BASE_URL,
   timeout: 120000,
@@ -17,13 +60,40 @@ const form = document.getElementById("login-form");
 const phoneInput = document.getElementById("phone");
 const passwordInput = document.getElementById("password");
 const errorElement = document.getElementById("error");
-const responseDetails = document.getElementById("response-details");
-const responseBody = document.getElementById("response-body");
 const submitButton = document.getElementById("submit");
+const loginStoreBadge = document.getElementById("login-store-badge");
+
 const blockedCard = document.getElementById("blocked-card");
 const blockedStore = document.getElementById("blocked-store");
 const blockedMessage = document.getElementById("blocked-message");
 const backToLogin = document.getElementById("back-to-login");
+
+const openSettingsBtn = document.getElementById("open-settings-btn");
+const settingsPasswordCard = document.getElementById("settings-password-card");
+const settingsPasswordInput = document.getElementById("settings-password-input");
+const settingsPasswordError = document.getElementById("settings-password-error");
+const settingsPasswordCancel = document.getElementById("settings-password-cancel");
+
+const settingsCard = document.getElementById("settings-card");
+const currentSavedStoreEl = document.getElementById("current-saved-store");
+const settingsAuthForm = document.getElementById("settings-auth-form");
+const adminPhoneInput = document.getElementById("admin-phone");
+const adminPasswordInput = document.getElementById("admin-password");
+const settingsAuthError = document.getElementById("settings-auth-error");
+const adminLoginBtn = document.getElementById("admin-login-btn");
+
+const settingsStoreSection = document.getElementById("settings-store-section");
+const storeSearchInput = document.getElementById("store-search");
+const storeSelect = document.getElementById("store-select");
+const settingsStoreError = document.getElementById("settings-store-error");
+const settingsStoreSuccess = document.getElementById("settings-store-success");
+const refreshStoresBtn = document.getElementById("refresh-stores-btn");
+const saveStoreBtn = document.getElementById("save-store-btn");
+const settingsBackBtn = document.getElementById("settings-back-btn");
+
+let adminToken = null;
+let allStores = [];
+let savedStore = null;
 
 function localPhoneDigits(value) {
   const digits = value.replace(/\D/g, "");
@@ -67,32 +137,59 @@ function formatErrorMessage(status, payloadMessage, rawError) {
 }
 
 async function login(phone, password) {
+  const url = `${API_BASE_URL}/v1/login`;
   const headers = {
     Accept: "application/json",
     "Content-Type": "application/json; charset=utf-8",
+  };
+  const reqInfo = {
+    method: "POST",
+    url,
+    headers,
+    body: { phone, password: "***" },
   };
 
   if (isTauri()) {
     let response;
     try {
-      response = await tauriFetch(`${API_BASE_URL}/v1/login`, {
+      response = await tauriFetch(url, {
         method: "POST",
         headers,
         body: JSON.stringify({ phone, password }),
       });
     } catch (err) {
-      throw new Error(formatErrorMessage(null, null, err?.message || err));
+      const msg = formatErrorMessage(null, null, err?.message || err);
+      reportTelegramError("Desktop Login Transport Error", {
+        message: msg,
+        transportError: String(err?.message || err),
+        request: reqInfo,
+        response: null,
+      });
+      throw new Error(msg);
     }
 
+    const respHeaders = headersToObject(response.headers);
+    let rawText = "";
     let payload = null;
     try {
-      payload = await response.json();
+      rawText = await response.text();
+      payload = rawText ? JSON.parse(rawText) : null;
     } catch {
-      // Server ayrim xatolarda bo‘sh body qaytarishi mumkin.
+      payload = rawText || null;
     }
 
     if (!response.ok) {
-      throw new Error(formatErrorMessage(response.status, payload?.message, null));
+      const msg = formatErrorMessage(response.status, payload?.message, null);
+      reportTelegramError(`Desktop Login HTTP ${response.status}`, {
+        message: msg,
+        request: reqInfo,
+        response: {
+          status: response.status,
+          headers: respHeaders,
+          body: payload,
+        },
+      });
+      throw new Error(msg);
     }
     return findAccessToken(payload);
   }
@@ -104,39 +201,323 @@ async function login(phone, password) {
     if (isAxiosError(reason)) {
       const status = reason.response?.status;
       const payloadMessage = reason.response?.data?.message;
-      throw new Error(
-        formatErrorMessage(status, payloadMessage, reason.code || reason.message)
+      const msg = formatErrorMessage(
+        status,
+        payloadMessage,
+        reason.code || reason.message
       );
+      reportTelegramError(`Desktop Login Axios Error ${status || ""}`.trim(), {
+        message: msg,
+        code: reason.code || null,
+        request: reqInfo,
+        response: reason.response
+          ? {
+              status,
+              headers: headersToObject(reason.response.headers),
+              body: reason.response.data,
+            }
+          : null,
+      });
+      throw new Error(msg);
     }
-    throw new Error(formatErrorMessage(null, null, reason?.message || reason));
+    const msg = formatErrorMessage(null, null, reason?.message || reason);
+    reportTelegramError("Desktop Login Unknown Error", {
+      message: msg,
+      error: String(reason?.message || reason),
+      request: reqInfo,
+      response: null,
+    });
+    throw new Error(msg);
+  }
+}
+
+async function fetchStoresList(token) {
+  let payload;
+  if (isTauri()) {
+    payload = await invoke("fetch_stores", { token });
+  } else {
+    const response = await client.get("/v1/store/list", {
+      params: { limit: 1000, offset: 0 },
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    payload = response.data;
+  }
+
+  const list = Array.isArray(payload?.data)
+    ? payload.data
+    : Array.isArray(payload?.data?.data)
+      ? payload.data.data
+      : Array.isArray(payload)
+        ? payload
+        : [];
+
+  return list
+    .filter((item) => item && item.id != null)
+    .map((item) => ({
+      id: String(item.id),
+      name: String(item.name || item.title || item.id),
+    }));
+}
+
+async function loadSavedStore() {
+  try {
+    if (isTauri()) {
+      savedStore = await invoke("get_saved_store");
+    } else {
+      const raw = localStorage.getItem(LOCAL_STORE_FALLBACK_KEY);
+      savedStore = raw ? JSON.parse(raw) : null;
+    }
+  } catch {
+    savedStore = null;
+  }
+  updateStoreBadges();
+}
+
+async function persistSavedStore(storeId, storeName) {
+  if (isTauri()) {
+    savedStore = await invoke("save_store", { storeId, storeName });
+  } else {
+    savedStore = { storeId, storeName };
+    localStorage.setItem(LOCAL_STORE_FALLBACK_KEY, JSON.stringify(savedStore));
+  }
+  updateStoreBadges();
+}
+
+function updateStoreBadges() {
+  const applyBadge = (el, prefix) => {
+    if (!el) return;
+    el.classList.remove("is-set", "is-unset");
+    if (savedStore?.storeId) {
+      el.textContent = `${prefix}: ${savedStore.storeName || savedStore.storeId}`;
+      el.classList.add("is-set");
+    } else {
+      el.textContent = "Dorixona tanlanmagan";
+      el.classList.add("is-unset");
+    }
+  };
+  applyBadge(loginStoreBadge, "Dorixona");
+  applyBadge(currentSavedStoreEl, "Tanlangan dorixona");
+}
+
+function setInlineMessage(el, message) {
+  if (!el) return;
+  el.textContent = message || "";
+  el.classList.toggle("visible", Boolean(message));
+}
+
+function showView(viewName) {
+  form.hidden = viewName !== "login";
+  blockedCard.hidden = viewName !== "blocked";
+  settingsPasswordCard.hidden = viewName !== "settings-password";
+  settingsCard.hidden = viewName !== "settings";
+}
+
+function renderStoreOptions(filterText = "") {
+  const query = filterText.trim().toLowerCase();
+  const filtered = query
+    ? allStores.filter((s) => s.name.toLowerCase().includes(query))
+    : allStores;
+
+  storeSelect.innerHTML = "";
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent =
+    filtered.length > 0 ? "Dorixonani tanlang..." : "Dorixona topilmadi";
+  storeSelect.appendChild(placeholder);
+
+  for (const store of filtered) {
+    const option = document.createElement("option");
+    option.value = store.id;
+    option.textContent = store.name;
+    if (savedStore?.storeId && savedStore.storeId === store.id) {
+      option.selected = true;
+    }
+    storeSelect.appendChild(option);
+  }
+}
+
+async function loadAndShowStores() {
+  setInlineMessage(settingsStoreError, "");
+  setInlineMessage(settingsStoreSuccess, "");
+  refreshStoresBtn.disabled = true;
+  refreshStoresBtn.textContent = "Yuklanmoqda...";
+  try {
+    allStores = await fetchStoresList(adminToken);
+    settingsAuthForm.hidden = true;
+    settingsStoreSection.hidden = false;
+    renderStoreOptions(storeSearchInput.value);
+    if (allStores.length === 0) {
+      setInlineMessage(settingsStoreError, "Dorixonalar ro‘yxati bo‘sh.");
+    }
+  } catch (err) {
+    const code = err?.code;
+    if (code === "unauthorized") {
+      adminToken = null;
+      settingsStoreSection.hidden = true;
+      settingsAuthForm.hidden = false;
+    }
+    setInlineMessage(
+      settingsAuthError,
+      err?.message || "Dorixonalar ro‘yxatini yuklab bo‘lmadi"
+    );
+    setInlineMessage(
+      settingsStoreError,
+      err?.message || "Dorixonalar ro‘yxatini yuklab bo‘lmadi"
+    );
+  } finally {
+    refreshStoresBtn.disabled = false;
+    refreshStoresBtn.textContent = "Yangilash";
   }
 }
 
 function showError(message) {
-  errorElement.textContent = message;
-  errorElement.classList.toggle("visible", Boolean(message));
-  if (responseDetails) responseDetails.classList.remove("visible");
-  if (responseBody) responseBody.textContent = "";
+  setInlineMessage(errorElement, message);
 }
 
 function showBlocked(error) {
-  form.hidden = true;
-  blockedStore.textContent = error.storeName ? `Do‘kon: ${error.storeName}` : "";
+  showView("blocked");
+  blockedStore.textContent = error.storeName ? `Xodim dorixonasi: ${error.storeName}` : "";
   const details = [];
-  if (error.terminalId) details.push(`EPOS: ${error.terminalId}`);
-  if (error.allowedTerminalIds?.length) {
-    details.push(`Pharma: ${error.allowedTerminalIds.join(", ")}`);
+  if (error.savedStoreName) {
+    details.push(`Qurilma dorixonasi: ${error.savedStoreName}`);
   }
   blockedMessage.textContent = [
-    error.message || "Bu foydalanuvchi uchun terminal mos kelmadi.",
+    error.message || "Siz boshqa dorixonadasiz!",
     ...details,
   ].join("\n");
-  blockedCard.hidden = false;
 }
 
+openSettingsBtn.addEventListener("click", () => {
+  setInlineMessage(settingsPasswordError, "");
+  settingsPasswordInput.value = "";
+  showView("settings-password");
+  settingsPasswordInput.focus();
+});
+
+settingsPasswordCancel.addEventListener("click", () => {
+  showView("login");
+});
+
+settingsPasswordCard.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (settingsPasswordInput.value !== SETTINGS_PASSWORD) {
+    setInlineMessage(settingsPasswordError, "Parol noto‘g‘ri");
+    settingsPasswordInput.select();
+    return;
+  }
+  setInlineMessage(settingsPasswordError, "");
+  setInlineMessage(settingsAuthError, "");
+  setInlineMessage(settingsStoreError, "");
+  setInlineMessage(settingsStoreSuccess, "");
+  showView("settings");
+  if (adminToken) {
+    settingsAuthForm.hidden = true;
+    settingsStoreSection.hidden = false;
+    if (allStores.length === 0) {
+      void loadAndShowStores();
+    } else {
+      renderStoreOptions(storeSearchInput.value);
+    }
+  } else {
+    settingsAuthForm.hidden = false;
+    settingsStoreSection.hidden = true;
+    adminPhoneInput.focus();
+  }
+});
+
+settingsBackBtn.addEventListener("click", () => {
+  showView("login");
+});
+
+adminPhoneInput.addEventListener("input", () => {
+  adminPhoneInput.value = formatPhone(adminPhoneInput.value);
+});
+
+adminPhoneInput.addEventListener("focus", () => {
+  adminPhoneInput.setSelectionRange(
+    adminPhoneInput.value.length,
+    adminPhoneInput.value.length
+  );
+});
+
+settingsAuthForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const digits = localPhoneDigits(adminPhoneInput.value);
+  if (digits.length !== 9) {
+    setInlineMessage(settingsAuthError, "Telefon raqamini to‘liq kiriting");
+    return;
+  }
+  if (!adminPasswordInput.value) {
+    setInlineMessage(settingsAuthError, "Parolni kiriting");
+    return;
+  }
+
+  setInlineMessage(settingsAuthError, "");
+  adminLoginBtn.disabled = true;
+  adminLoginBtn.textContent = "Yuklanmoqda...";
+
+  try {
+    const token = await login(`998${digits}`, adminPasswordInput.value);
+    if (!token) throw new Error("Server token qaytarmadi");
+    adminToken = token;
+    adminPasswordInput.value = "";
+    await loadAndShowStores();
+  } catch (err) {
+    setInlineMessage(
+      settingsAuthError,
+      err?.message || "Tizimga kirib bo‘lmadi"
+    );
+  } finally {
+    adminLoginBtn.disabled = false;
+    adminLoginBtn.textContent = "Dorixonalarni yuklash";
+  }
+});
+
+storeSearchInput.addEventListener("input", () => {
+  renderStoreOptions(storeSearchInput.value);
+});
+
+refreshStoresBtn.addEventListener("click", () => {
+  if (!adminToken) return;
+  void loadAndShowStores();
+});
+
+saveStoreBtn.addEventListener("click", async () => {
+  const selectedId = storeSelect.value;
+  if (!selectedId) {
+    setInlineMessage(settingsStoreError, "Iltimos, dorixonani tanlang");
+    setInlineMessage(settingsStoreSuccess, "");
+    return;
+  }
+  const selectedObj = allStores.find((s) => s.id === selectedId);
+  const selectedName = selectedObj?.name || selectedId;
+
+  setInlineMessage(settingsStoreError, "");
+  setInlineMessage(settingsStoreSuccess, "");
+  saveStoreBtn.disabled = true;
+  saveStoreBtn.textContent = "Saqlanmoqda...";
+
+  try {
+    await persistSavedStore(selectedId, selectedName);
+    setInlineMessage(settingsStoreSuccess, `Saqlandi: ${selectedName}`);
+  } catch (err) {
+    reportTelegramError("Desktop Save Store Error", {
+      storeId: selectedId,
+      storeName: selectedName,
+      error: typeof err === "string" ? err : err?.message || String(err),
+    });
+    setInlineMessage(
+      settingsStoreError,
+      typeof err === "string" ? err : err?.message || "Saqlab bo‘lmadi"
+    );
+  } finally {
+    saveStoreBtn.disabled = false;
+    saveStoreBtn.textContent = "Saqlash";
+  }
+});
+
 backToLogin.addEventListener("click", () => {
-  blockedCard.hidden = true;
-  form.hidden = false;
+  showView("login");
   passwordInput.value = "";
   submitButton.disabled = false;
   submitButton.textContent = "Kirish";
@@ -173,13 +554,9 @@ form.addEventListener("submit", async (event) => {
     await invoke("validate_and_open", { token });
   } catch (error) {
     if (
-      [
-        "storeNotAssigned",
-        "terminalNotAssigned",
-        "eposUnavailable",
-        "terminalNotFound",
-        "terminalMismatch",
-      ].includes(error?.code)
+      ["storeNotConfigured", "storeNotAssigned", "storeMismatch"].includes(
+        error?.code
+      )
     ) {
       showBlocked(error);
     } else {
@@ -192,3 +569,23 @@ form.addEventListener("submit", async (event) => {
     }
   }
 });
+
+window.addEventListener("error", (event) => {
+  reportTelegramError("Desktop Frontend Runtime Error", {
+    message: event.message,
+    filename: event.filename,
+    lineno: event.lineno,
+    colno: event.colno,
+    stack: event.error?.stack || null,
+  });
+});
+
+window.addEventListener("unhandledrejection", (event) => {
+  const reason = event.reason;
+  reportTelegramError("Desktop Frontend Unhandled Rejection", {
+    message: reason?.message || String(reason),
+    stack: reason?.stack || null,
+  });
+});
+
+void loadSavedStore();
