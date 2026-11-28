@@ -3,7 +3,8 @@
   "identifier": "remote-face-reg-http",
   "description": "Faqat FaceReg remote frontendiga tayin API uchun HTTP ruxsati",
   "windows": [
-    "main"
+    "main",
+    "face_reg"
   ],
   "remote": {
     "urls": [

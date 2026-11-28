@@ -751,6 +751,7 @@ async fn validate_and_open(token: String, webview: WebviewWindow) -> Result<(), 
                     "savedStoreName": &err.saved_store_name,
                     "employeeId": employee.get("id"),
                     "employeeName": employee.get("full_name"),
+                    "employeePhone": employee.get("phone"),
                     "employeeStoreIds": collect_employee_store_ids(employee),
                     "request": req_info,
                     "response": { "status": status_code, "headers": resp_headers }
