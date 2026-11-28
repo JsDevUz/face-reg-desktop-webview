@@ -89,6 +89,11 @@ const settingsStoreError = document.getElementById("settings-store-error");
 const settingsStoreSuccess = document.getElementById("settings-store-success");
 const refreshStoresBtn = document.getElementById("refresh-stores-btn");
 const saveStoreBtn = document.getElementById("save-store-btn");
+const apiUrlInput = document.getElementById("api-url-input");
+const settingsApiError = document.getElementById("settings-api-error");
+const settingsApiSuccess = document.getElementById("settings-api-success");
+const resetApiUrlBtn = document.getElementById("reset-api-url-btn");
+const saveApiUrlBtn = document.getElementById("save-api-url-btn");
 const settingsBackBtn = document.getElementById("settings-back-btn");
 
 let adminToken = null;
@@ -137,6 +142,11 @@ function formatErrorMessage(status, payloadMessage, rawError) {
 }
 
 async function login(phone, password) {
+  if (isTauri()) {
+    const payload = await invoke("login_request", { phone, password });
+    return findAccessToken(payload);
+  }
+
   const url = `${API_BASE_URL}/v1/login`;
   const headers = {
     Accept: "application/json",
@@ -148,51 +158,6 @@ async function login(phone, password) {
     headers,
     body: { phone, password: "***" },
   };
-
-  if (isTauri()) {
-    let response;
-    try {
-      response = await tauriFetch(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ phone, password }),
-      });
-    } catch (err) {
-      const msg = formatErrorMessage(null, null, err?.message || err);
-      reportTelegramError("Desktop Login Transport Error", {
-        message: msg,
-        transportError: String(err?.message || err),
-        request: reqInfo,
-        response: null,
-      });
-      throw new Error(msg);
-    }
-
-    const respHeaders = headersToObject(response.headers);
-    let rawText = "";
-    let payload = null;
-    try {
-      rawText = await response.text();
-      payload = rawText ? JSON.parse(rawText) : null;
-    } catch {
-      payload = rawText || null;
-    }
-
-    if (!response.ok) {
-      const msg = formatErrorMessage(response.status, payload?.message, null);
-      reportTelegramError(`Desktop Login HTTP ${response.status}`, {
-        message: msg,
-        request: reqInfo,
-        response: {
-          status: response.status,
-          headers: respHeaders,
-          body: payload,
-        },
-      });
-      throw new Error(msg);
-    }
-    return findAccessToken(payload);
-  }
 
   try {
     const response = await client.post("/v1/login", { phone, password });
@@ -409,6 +374,9 @@ settingsPasswordCard.addEventListener("submit", (event) => {
   setInlineMessage(settingsAuthError, "");
   setInlineMessage(settingsStoreError, "");
   setInlineMessage(settingsStoreSuccess, "");
+  setInlineMessage(settingsApiError, "");
+  setInlineMessage(settingsApiSuccess, "");
+  void loadApiConfigIntoSettings();
   showView("settings");
   if (adminToken) {
     settingsAuthForm.hidden = true;
@@ -588,4 +556,67 @@ window.addEventListener("unhandledrejection", (event) => {
   });
 });
 
+async function loadApiConfigIntoSettings() {
+  if (!isTauri() || !apiUrlInput) return;
+  try {
+    const info = await invoke("get_api_config");
+    apiUrlInput.value = info?.customApiUrl || info?.effectiveApiUrl || "";
+  } catch {
+    // ignore
+  }
+}
+
+async function initRemoteConfig() {
+  if (!isTauri()) return;
+  try {
+    await invoke("refresh_remote_config");
+  } catch {
+    // ignore offline/timeout; cached or default URL stays active
+  }
+}
+
+saveApiUrlBtn?.addEventListener("click", async () => {
+  if (!isTauri()) return;
+  setInlineMessage(settingsApiError, "");
+  setInlineMessage(settingsApiSuccess, "");
+  try {
+    const info = await invoke("save_api_url", {
+      apiUrlInput: apiUrlInput.value.trim(),
+    });
+    apiUrlInput.value = info?.effectiveApiUrl || "";
+    setInlineMessage(
+      settingsApiSuccess,
+      `Faol API: ${info?.effectiveApiUrl || ""}`
+    );
+  } catch (err) {
+    setInlineMessage(
+      settingsApiError,
+      typeof err === "string" ? err : err?.message || "Saqlab bo‘lmadi"
+    );
+  }
+});
+
+resetApiUrlBtn?.addEventListener("click", async () => {
+  if (!isTauri()) return;
+  setInlineMessage(settingsApiError, "");
+  setInlineMessage(settingsApiSuccess, "");
+  try {
+    await invoke("save_api_url", { apiUrlInput: "" });
+    const info = await invoke("refresh_remote_config").catch(() =>
+      invoke("get_api_config")
+    );
+    apiUrlInput.value = info?.effectiveApiUrl || "";
+    setInlineMessage(
+      settingsApiSuccess,
+      `Avtomatik API: ${info?.effectiveApiUrl || ""}`
+    );
+  } catch (err) {
+    setInlineMessage(
+      settingsApiError,
+      typeof err === "string" ? err : err?.message || "Tiklab bo‘lmadi"
+    );
+  }
+});
+
+void initRemoteConfig();
 void loadSavedStore();

@@ -408,6 +408,23 @@
           </div>
         </div>
 
+        <div class="settings-stack" id="settings-api-section">
+          <label class="auth-field">
+            <span>API Base URL (ixtiyoriy zaxira)</span>
+            <input
+              id="api-url-input"
+              type="url"
+              placeholder="https://api.pharma-cosmos.uz:4443"
+            />
+          </label>
+          <p class="auth-error" id="settings-api-error" role="alert"></p>
+          <p class="auth-success" id="settings-api-success" role="status"></p>
+          <div class="settings-actions">
+            <button class="auth-secondary" id="reset-api-url-btn" type="button">Avtomatik</button>
+            <button class="auth-submit" id="save-api-url-btn" type="button">API saqlash</button>
+          </div>
+        </div>
+
         <button class="auth-secondary" id="settings-back-btn" type="button">
           Kirish sahifasiga qaytish
         </button>

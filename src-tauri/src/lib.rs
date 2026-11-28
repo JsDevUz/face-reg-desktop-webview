@@ -187,10 +187,260 @@ fn save_store(
     Ok(config)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RemoteConfig {
+    api_url: Option<String>,
+    app_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CustomApiConfig {
+    custom_api_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiConfigInfo {
+    effective_api_url: String,
+    custom_api_url: Option<String>,
+    remote_api_url: Option<String>,
+    default_api_url: String,
+}
+
+fn normalize_http_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn app_file_path(app: &tauri::AppHandle, filename: &str) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Ilova papkasini aniqlab bo‘lmadi: {e}"))?;
+    Ok(dir.join(filename))
+}
+
+fn read_json_file<T: serde::de::DeserializeOwned>(
+    app: &tauri::AppHandle,
+    filename: &str,
+) -> Option<T> {
+    let path = app_file_path(app, filename).ok()?;
+    let content = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<T>(&content).ok()
+}
+
+fn write_json_file<T: Serialize>(
+    app: &tauri::AppHandle,
+    filename: &str,
+    value: &T,
+) -> Result<(), String> {
+    let path = app_file_path(app, filename)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Sozlama papkasini yaratib bo‘lmadi: {e}"))?;
+    }
+    let serialized = serde_json::to_string_pretty(value)
+        .map_err(|e| format!("Sozlamani formatlab bo‘lmadi: {e}"))?;
+    fs::write(path, serialized).map_err(|e| format!("Sozlamani saqlab bo‘lmadi: {e}"))
+}
+
+fn resolve_api_url(app: &tauri::AppHandle) -> String {
+    if let Some(custom) = read_json_file::<CustomApiConfig>(app, "api_config.json")
+        .and_then(|c| c.custom_api_url)
+        .and_then(|u| normalize_http_url(&u))
+    {
+        return custom;
+    }
+    if let Some(remote) = read_json_file::<RemoteConfig>(app, "cached_remote_config.json")
+        .and_then(|c| c.api_url)
+        .and_then(|u| normalize_http_url(&u))
+    {
+        return remote;
+    }
+    api_url().trim_end_matches('/').to_owned()
+}
+
+fn resolve_app_url(app: &tauri::AppHandle) -> String {
+    if let Some(remote) = read_json_file::<RemoteConfig>(app, "cached_remote_config.json")
+        .and_then(|c| c.app_url)
+        .and_then(|u| normalize_http_url(&u))
+    {
+        return remote;
+    }
+    APP_URL.to_owned()
+}
+
 #[tauri::command]
-async fn fetch_stores(token: String) -> Result<Value, LoginError> {
+fn get_api_config(app: tauri::AppHandle) -> ApiConfigInfo {
+    let custom_api_url = read_json_file::<CustomApiConfig>(&app, "api_config.json")
+        .and_then(|c| c.custom_api_url)
+        .and_then(|u| normalize_http_url(&u));
+    let remote_api_url = read_json_file::<RemoteConfig>(&app, "cached_remote_config.json")
+        .and_then(|c| c.api_url)
+        .and_then(|u| normalize_http_url(&u));
+    ApiConfigInfo {
+        effective_api_url: resolve_api_url(&app),
+        custom_api_url,
+        remote_api_url,
+        default_api_url: api_url().trim_end_matches('/').to_owned(),
+    }
+}
+
+#[tauri::command]
+fn save_api_url(app: tauri::AppHandle, api_url_input: String) -> Result<ApiConfigInfo, String> {
+    let trimmed = api_url_input.trim();
+    let custom_api_url = if trimmed.is_empty() {
+        None
+    } else {
+        Some(
+            normalize_http_url(trimmed)
+                .ok_or_else(|| "API URL http:// yoki https:// bilan boshlanishi kerak".to_owned())?,
+        )
+    };
+    write_json_file(
+        &app,
+        "api_config.json",
+        &CustomApiConfig { custom_api_url },
+    )?;
+    Ok(get_api_config(app))
+}
+
+#[tauri::command]
+async fn refresh_remote_config(app: tauri::AppHandle) -> Result<ApiConfigInfo, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .danger_accept_invalid_certs(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let base_app = APP_URL.trim_end_matches('/');
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let url = format!("{base_app}/config.json?t={ts}");
+
+    let response = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .header("Cache-Control", "no-cache")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !response.status().is_success() {
+        return Err(format!("config.json HTTP {}", response.status().as_u16()));
+    }
+
+    let payload = response
+        .json::<RemoteConfig>()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let normalized = RemoteConfig {
+        api_url: payload.api_url.as_deref().and_then(normalize_http_url),
+        app_url: payload.app_url.as_deref().and_then(normalize_http_url),
+    };
+
+    if normalized.api_url.is_some() || normalized.app_url.is_some() {
+        write_json_file(&app, "cached_remote_config.json", &normalized)?;
+    }
+
+    Ok(get_api_config(app))
+}
+
+#[tauri::command]
+async fn login_request(
+    app: tauri::AppHandle,
+    phone: String,
+    password: String,
+) -> Result<Value, LoginError> {
     let client = build_http_client()?;
-    let url = format!("{}/v1/store/list?limit=1000&offset=0", api_url());
+    let base = resolve_api_url(&app);
+    let url = format!("{base}/v1/login");
+    let req_info = json!({
+        "method": "POST",
+        "url": &url,
+        "headers": {
+            "Accept": "application/json",
+            "Content-Type": "application/json; charset=utf-8"
+        },
+        "body": { "phone": &phone, "password": "***" }
+    });
+
+    let response = match client
+        .post(&url)
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json; charset=utf-8")
+        .json(&json!({ "phone": phone, "password": password }))
+        .send()
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            let msg = if err.is_timeout() {
+                "Server javob berishi juda uzoq davom etdi (Timeout)"
+            } else {
+                "Serverga ulanib bo‘lmadi"
+            };
+            send_telegram_error(
+                "Desktop Login Transport Error",
+                json!({
+                    "message": msg,
+                    "transportError": err.to_string(),
+                    "request": req_info,
+                    "response": Value::Null
+                }),
+            );
+            return Err(LoginError::simple("connection", msg));
+        }
+    };
+
+    let status_code = response.status().as_u16();
+    let resp_headers = headers_to_json(response.headers());
+    let resp_text = response.text().await.unwrap_or_default();
+    let resp_body = serde_json::from_str::<Value>(&resp_text)
+        .unwrap_or_else(|_| Value::String(resp_text.clone()));
+
+    if !(200..300).contains(&status_code) {
+        let msg = if status_code == 409 {
+            "Parol xato".to_owned()
+        } else if status_code == 404 {
+            "Xodim topilmadi".to_owned()
+        } else if let Some(m) = resp_body.get("message").and_then(Value::as_str) {
+            m.to_owned()
+        } else {
+            format!("Server xatosi ({status_code})")
+        };
+
+        send_telegram_error(
+            format!("Desktop Login HTTP {status_code}"),
+            json!({
+                "message": &msg,
+                "request": req_info,
+                "response": {
+                    "status": status_code,
+                    "headers": resp_headers,
+                    "body": resp_body
+                }
+            }),
+        );
+        return Err(LoginError::simple("loginError", msg));
+    }
+
+    Ok(resp_body)
+}
+
+#[tauri::command]
+async fn fetch_stores(app: tauri::AppHandle, token: String) -> Result<Value, LoginError> {
+    let client = build_http_client()?;
+    let url = format!("{}/v1/store/list?limit=1000&offset=0", resolve_api_url(&app));
     let req_info = json!({
         "method": "GET",
         "url": &url,
@@ -389,8 +639,9 @@ fn validate_saved_store(app: &tauri::AppHandle, employee: &Value) -> Result<(), 
 #[tauri::command]
 async fn validate_and_open(token: String, webview: WebviewWindow) -> Result<(), LoginError> {
     let client = build_http_client()?;
+    let app = webview.app_handle().clone();
 
-    let employee_url = format!("{}/v1/employee/info", api_url());
+    let employee_url = format!("{}/v1/employee/info", resolve_api_url(&app));
     let req_info = json!({
         "method": "GET",
         "url": &employee_url,
@@ -489,8 +740,6 @@ async fn validate_and_open(token: String, webview: WebviewWindow) -> Result<(), 
         }
     };
 
-    let app = webview.app_handle().clone();
-
     if !is_super_admin(&employee_payload) {
         if let Err(err) = validate_saved_store(&app, employee) {
             send_telegram_error(
@@ -511,7 +760,7 @@ async fn validate_and_open(token: String, webview: WebviewWindow) -> Result<(), 
         }
     }
 
-    let mut url: url::Url = APP_URL
+    let mut url: url::Url = resolve_app_url(&app)
         .parse()
         .map_err(|_| LoginError::simple("internal", "FaceReg URL noto‘g‘ri"))?;
     url.set_fragment(Some(&format!("desktop-auth={token}")));
@@ -679,9 +928,13 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .invoke_handler(tauri::generate_handler![
             validate_and_open,
+            login_request,
             get_saved_store,
             save_store,
             fetch_stores,
+            get_api_config,
+            save_api_url,
+            refresh_remote_config,
             report_error_to_telegram
         ])
         .setup(|app| {
