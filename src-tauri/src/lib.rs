@@ -122,7 +122,7 @@ impl LoginError {
 
 fn build_http_client() -> Result<reqwest::Client, LoginError> {
     reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
+        .timeout(std::time::Duration::from_secs(30))
         .danger_accept_invalid_certs(true)
         .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
         .build()

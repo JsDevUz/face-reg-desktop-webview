@@ -230,6 +230,141 @@
         flex: 1;
       }
 
+      .searchable-select {
+        position: relative;
+        width: 100%;
+      }
+
+      .searchable-select-control {
+        position: relative;
+        display: flex;
+        align-items: center;
+      }
+
+      .searchable-select-control input {
+        width: 100%;
+        min-height: 44px;
+        padding: 0 60px 0 12px;
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        background: #fff;
+        font-size: 14px;
+        color: var(--text);
+        outline: none;
+        box-sizing: border-box;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      }
+
+      .searchable-select-control input:focus {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+      }
+
+      .searchable-select-clear {
+        position: absolute;
+        right: 32px;
+        top: 50%;
+        transform: translateY(-50%);
+        border: none;
+        background: transparent;
+        color: #94a3b8;
+        cursor: pointer;
+        padding: 4px;
+        font-size: 14px;
+        line-height: 1;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .searchable-select-clear:hover {
+        color: #ef4444;
+      }
+
+      .searchable-select-clear[hidden] {
+        display: none;
+      }
+
+      .searchable-select-arrow {
+        position: absolute;
+        right: 8px;
+        top: 50%;
+        transform: translateY(-50%);
+        border: none;
+        background: transparent;
+        color: #64748b;
+        cursor: pointer;
+        padding: 6px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 6px;
+        transition: transform 0.2s ease, color 0.15s ease;
+      }
+
+      .searchable-select.is-open .searchable-select-arrow {
+        transform: translateY(-50%) rotate(180deg);
+        color: var(--accent);
+      }
+
+      .searchable-select-dropdown {
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 0;
+        right: 0;
+        z-index: 100;
+        background: #ffffff;
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08);
+        max-height: 220px;
+        overflow-y: auto;
+        padding: 4px;
+        box-sizing: border-box;
+      }
+
+      .searchable-select-dropdown[hidden] {
+        display: none;
+      }
+
+      .searchable-select-item {
+        padding: 9px 12px;
+        font-size: 13.5px;
+        color: var(--text);
+        border-radius: 6px;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        user-select: none;
+        transition: background-color 0.1s ease;
+      }
+
+      .searchable-select-item:hover,
+      .searchable-select-item.is-focused {
+        background-color: #f1f5f9;
+      }
+
+      .searchable-select-item.is-selected {
+        background-color: #eff6ff;
+        color: var(--accent);
+        font-weight: 600;
+      }
+
+      .searchable-select-item .item-check {
+        color: var(--accent);
+        font-weight: bold;
+        margin-left: 8px;
+      }
+
+      .searchable-select-empty {
+        padding: 14px 12px;
+        font-size: 13px;
+        color: #94a3b8;
+        text-align: center;
+      }
+
       .blocked-card { width: min(100%, 560px); }
       .blocked-card[hidden],
       .auth-card[hidden],
@@ -383,21 +518,30 @@
         </form>
 
         <div class="settings-stack" id="settings-store-section" hidden>
-          <label class="auth-field">
-            <span>Qidirish</span>
-            <input
-              id="store-search"
-              type="text"
-              placeholder="Dorixona nomi bo‘yicha qidirish..."
-            />
-          </label>
-
-          <label class="auth-field">
-            <span>Dorixona</span>
-            <select id="store-select">
-              <option value="">Dorixonani tanlang...</option>
-            </select>
-          </label>
+          <div class="auth-field">
+            <span>Dorixonani tanlang</span>
+            <div class="searchable-select" id="store-searchable-select">
+              <div class="searchable-select-control">
+                <input
+                  id="store-search-input"
+                  type="text"
+                  placeholder="Dorixona qidirish yoki tanlash..."
+                  autocomplete="off"
+                />
+                <button type="button" class="searchable-select-clear" id="store-search-clear" title="Tozalash" hidden>✕</button>
+                <button type="button" class="searchable-select-arrow" id="store-search-toggle" title="Ro‘yxatni ochish">
+                  <svg viewBox="0 0 20 20" fill="currentColor" width="16" height="16">
+                    <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
+                  </svg>
+                </button>
+              </div>
+              <div class="searchable-select-dropdown" id="store-select-dropdown" hidden>
+                <div class="searchable-select-list" id="store-options-list" role="listbox">
+                  <!-- items dynamically rendered -->
+                </div>
+              </div>
+            </div>
+          </div>
 
           <p class="auth-error" id="settings-store-error" role="alert"></p>
           <p class="auth-success" id="settings-store-success" role="status"></p>

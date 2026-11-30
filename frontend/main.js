@@ -83,8 +83,12 @@ const settingsAuthError = document.getElementById("settings-auth-error");
 const adminLoginBtn = document.getElementById("admin-login-btn");
 
 const settingsStoreSection = document.getElementById("settings-store-section");
-const storeSearchInput = document.getElementById("store-search");
-const storeSelect = document.getElementById("store-select");
+const storeSearchableSelect = document.getElementById("store-searchable-select");
+const storeSearchInput = document.getElementById("store-search-input");
+const storeSearchClear = document.getElementById("store-search-clear");
+const storeSearchToggle = document.getElementById("store-search-toggle");
+const storeSelectDropdown = document.getElementById("store-select-dropdown");
+const storeOptionsList = document.getElementById("store-options-list");
 const settingsStoreError = document.getElementById("settings-store-error");
 const settingsStoreSuccess = document.getElementById("settings-store-success");
 const refreshStoresBtn = document.getElementById("refresh-stores-btn");
@@ -99,6 +103,7 @@ const settingsBackBtn = document.getElementById("settings-back-btn");
 let adminToken = null;
 let allStores = [];
 let savedStore = null;
+let selectedStore = null;
 
 function localPhoneDigits(value) {
   const digits = value.replace(/\D/g, "");
@@ -277,27 +282,69 @@ function showView(viewName) {
   settingsCard.hidden = viewName !== "settings";
 }
 
-function renderStoreOptions(filterText = "") {
+function openStoreDropdown() {
+  if (storeSelectDropdown.hidden) {
+    storeSelectDropdown.hidden = false;
+    storeSearchableSelect.classList.add("is-open");
+    renderStoreDropdown(storeSearchInput.value);
+  }
+}
+
+function closeStoreDropdown() {
+  if (!storeSelectDropdown.hidden) {
+    storeSelectDropdown.hidden = true;
+    storeSearchableSelect.classList.remove("is-open");
+  }
+}
+
+function selectStore(store) {
+  selectedStore = store;
+  storeSearchInput.value = store ? store.name : "";
+  storeSearchClear.hidden = !storeSearchInput.value;
+  setInlineMessage(settingsStoreError, "");
+  closeStoreDropdown();
+}
+
+function renderStoreDropdown(filterText = "") {
   const query = filterText.trim().toLowerCase();
   const filtered = query
     ? allStores.filter((s) => s.name.toLowerCase().includes(query))
     : allStores;
 
-  storeSelect.innerHTML = "";
-  const placeholder = document.createElement("option");
-  placeholder.value = "";
-  placeholder.textContent =
-    filtered.length > 0 ? "Dorixonani tanlang..." : "Dorixona topilmadi";
-  storeSelect.appendChild(placeholder);
+  storeOptionsList.innerHTML = "";
+
+  if (filtered.length === 0) {
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "searchable-select-empty";
+    emptyEl.textContent = "Dorixona topilmadi";
+    storeOptionsList.appendChild(emptyEl);
+    return;
+  }
 
   for (const store of filtered) {
-    const option = document.createElement("option");
-    option.value = store.id;
-    option.textContent = store.name;
-    if (savedStore?.storeId && savedStore.storeId === store.id) {
-      option.selected = true;
+    const item = document.createElement("div");
+    item.className = "searchable-select-item";
+    const isSelected = selectedStore?.id === store.id;
+    if (isSelected) {
+      item.classList.add("is-selected");
     }
-    storeSelect.appendChild(option);
+
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = store.name;
+    item.appendChild(nameSpan);
+
+    if (isSelected) {
+      const checkSpan = document.createElement("span");
+      checkSpan.className = "item-check";
+      checkSpan.textContent = "✓";
+      item.appendChild(checkSpan);
+    }
+
+    item.addEventListener("click", () => {
+      selectStore(store);
+    });
+
+    storeOptionsList.appendChild(item);
   }
 }
 
@@ -310,7 +357,18 @@ async function loadAndShowStores() {
     allStores = await fetchStoresList(adminToken);
     settingsAuthForm.hidden = true;
     settingsStoreSection.hidden = false;
-    renderStoreOptions(storeSearchInput.value);
+
+    if (savedStore?.storeId) {
+      const found = allStores.find((s) => s.id === savedStore.storeId);
+      if (found) {
+        selectStore(found);
+      } else {
+        selectStore({ id: savedStore.storeId, name: savedStore.storeName || savedStore.storeId });
+      }
+    } else {
+      selectStore(null);
+    }
+
     if (allStores.length === 0) {
       setInlineMessage(settingsStoreError, "Dorixonalar ro‘yxati bo‘sh.");
     }
@@ -383,8 +441,9 @@ settingsPasswordCard.addEventListener("submit", (event) => {
     settingsStoreSection.hidden = false;
     if (allStores.length === 0) {
       void loadAndShowStores();
-    } else {
-      renderStoreOptions(storeSearchInput.value);
+    } else if (savedStore?.storeId && !selectedStore) {
+      const found = allStores.find((s) => s.id === savedStore.storeId);
+      selectStore(found || { id: savedStore.storeId, name: savedStore.storeName || savedStore.storeId });
     }
   } else {
     settingsAuthForm.hidden = false;
@@ -441,8 +500,52 @@ settingsAuthForm.addEventListener("submit", async (event) => {
   }
 });
 
+storeSearchInput.addEventListener("focus", () => {
+  openStoreDropdown();
+});
+
+storeSearchInput.addEventListener("click", () => {
+  openStoreDropdown();
+});
+
 storeSearchInput.addEventListener("input", () => {
-  renderStoreOptions(storeSearchInput.value);
+  storeSearchClear.hidden = !storeSearchInput.value;
+  if (selectedStore && selectedStore.name !== storeSearchInput.value) {
+    selectedStore = null;
+  }
+  openStoreDropdown();
+  renderStoreDropdown(storeSearchInput.value);
+});
+
+storeSearchToggle.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (storeSelectDropdown.hidden) {
+    openStoreDropdown();
+    storeSearchInput.focus();
+  } else {
+    closeStoreDropdown();
+  }
+});
+
+storeSearchClear.addEventListener("click", (e) => {
+  e.stopPropagation();
+  selectStore(null);
+  storeSearchInput.focus();
+  openStoreDropdown();
+  renderStoreDropdown("");
+});
+
+document.addEventListener("click", (e) => {
+  if (storeSearchableSelect && !storeSearchableSelect.contains(e.target)) {
+    closeStoreDropdown();
+    if (selectedStore) {
+      storeSearchInput.value = selectedStore.name;
+      storeSearchClear.hidden = false;
+    } else {
+      storeSearchInput.value = "";
+      storeSearchClear.hidden = true;
+    }
+  }
 });
 
 refreshStoresBtn.addEventListener("click", () => {
@@ -451,14 +554,13 @@ refreshStoresBtn.addEventListener("click", () => {
 });
 
 saveStoreBtn.addEventListener("click", async () => {
-  const selectedId = storeSelect.value;
-  if (!selectedId) {
-    setInlineMessage(settingsStoreError, "Iltimos, dorixonani tanlang");
+  if (!selectedStore?.id) {
+    setInlineMessage(settingsStoreError, "Iltimos, ro‘yxatdan dorixonani tanlang");
     setInlineMessage(settingsStoreSuccess, "");
     return;
   }
-  const selectedObj = allStores.find((s) => s.id === selectedId);
-  const selectedName = selectedObj?.name || selectedId;
+  const selectedId = selectedStore.id;
+  const selectedName = selectedStore.name || selectedId;
 
   setInlineMessage(settingsStoreError, "");
   setInlineMessage(settingsStoreSuccess, "");
