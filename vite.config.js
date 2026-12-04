@@ -19,7 +19,7 @@ export default defineConfig(({ mode }) => {
     env.VITE_API_BASE_URL ||
     (appMode === "DEV"
       ? "https://api.tayin.uz"
-      : "https://api.pharma-cosmos.uz:4443");
+      : "https://api.pharmacosmos.uz");
 
   const appUrl =
     process.env.APP_URL ||

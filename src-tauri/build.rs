@@ -45,7 +45,7 @@ fn main() {
             if mode == "DEV" {
                 "https://api.tayin.uz".to_owned()
             } else {
-                "https://api.pharma-cosmos.uz:4443".to_owned()
+                "https://api.pharmacosmos.uz".to_owned()
             }
         });
 

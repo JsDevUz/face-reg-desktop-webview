@@ -21,7 +21,7 @@ MODE=PROD
   EPOS uchun `https://api.tayin.uz/v1/helper/epos` ishlatadi va tayin mock
   javobini qabul qiladi.
 - `PROD` barcha asosiy API requestlarni
-  `https://api.pharma-cosmos.uz:4443` ga yuboradi, EPOS uchun
+  `https://api.pharmacosmos.uz` ga yuboradi, EPOS uchun
   `http://localhost:8347/uzpos` ishlatadi va terminal ID qat’iy mos kelishini
   talab qiladi.
 
