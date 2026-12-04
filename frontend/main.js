@@ -411,7 +411,7 @@ function showBlocked(error) {
   ].join("\n");
 }
 
-openSettingsBtn.addEventListener("click", () => {
+openSettingsBtn?.addEventListener("click", () => {
   setInlineMessage(settingsPasswordError, "");
   settingsPasswordInput.value = "";
   showView("settings-password");
