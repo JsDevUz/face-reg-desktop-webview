@@ -148,6 +148,7 @@ function formatErrorMessage(status, payloadMessage, rawError) {
 
 async function login(phone, password) {
   if (isTauri()) {
+    await remoteConfigPromise;
     const payload = await invoke("login_request", { phone, password });
     return findAccessToken(payload);
   }
@@ -720,5 +721,5 @@ resetApiUrlBtn?.addEventListener("click", async () => {
   }
 });
 
-void initRemoteConfig();
+const remoteConfigPromise = initRemoteConfig();
 void loadSavedStore();

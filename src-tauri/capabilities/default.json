@@ -9,10 +9,7 @@
       "identifier": "http:default",
       "allow": [
         {
-          "url": "https://api.tayin.uz/**"
-        },
-        {
-          "url": "https://api.pharmacosmos.uz/**"
+          "url": "https://*:*"
         }
       ]
     }
