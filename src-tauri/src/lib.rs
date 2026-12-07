@@ -2,7 +2,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
-use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tauri::{webview::PageLoadEvent, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const APP_URL: &str = env!("APP_URL");
 const API_URL: &str = env!("API_URL");
@@ -766,18 +770,46 @@ async fn validate_and_open(token: String, webview: WebviewWindow) -> Result<(), 
         old_win.close().ok();
     }
 
+    let page_finished = Arc::new(AtomicBool::new(false));
+    let page_finished_load = page_finished.clone();
+    let target_url_str = url.to_string();
+
     let login_win = webview.clone();
     let face_reg_win = WebviewWindowBuilder::new(&app, "face_reg", WebviewUrl::External(url))
         .title("Xodimlar tizimi")
         .inner_size(1280.0, 800.0)
         .min_inner_size(800.0, 600.0)
         .maximized(true)
+        .background_color(tauri::window::Color(243, 245, 248, 255))
         .devtools(false)
         .initialization_script(BROWSER_GUARDS)
+        .on_page_load(move |_win, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                page_finished_load.store(true, Ordering::Relaxed);
+            }
+        })
         .build()
         .map_err(|e| {
             LoginError::simple("navigation", format!("Web sahifani ochib bo‘lmadi: {e}"))
         })?;
+
+    let watch_win = face_reg_win.clone();
+    let page_finished_watch = page_finished.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        if !page_finished_watch.load(Ordering::Relaxed) {
+            send_telegram_error(
+                "Desktop WebView2 Load Stuck",
+                json!({
+                    "url": target_url_str,
+                    "message": "face_reg oynasi 15 soniyada yuklanib tugamadi"
+                }),
+            );
+            let _ = watch_win.eval(
+                r#"try{if(!document.getElementById('__face_reg_loading__')){document.body.innerHTML='<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;font-family:system-ui,sans-serif;background:#f3f5f8;color:#172033;gap:12px"><div style="font-size:20px;font-weight:700">Sahifa yuklanmadi</div><div style="font-size:14px;color:#64748b">Internet aloqasi yoki WebView2 muammosi.</div><button onclick="window.location.reload()" style="padding:10px 24px;background:#315efb;color:#fff;border:none;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer">Qayta yuklash</button></div>';}}catch(e){}"#
+            );
+        }
+    });
 
     // Login oynasini yashir
     webview.hide().ok();
@@ -853,7 +885,17 @@ const BROWSER_GUARDS: &str = r#"
       pointerEvents: 'none'
     });
     overlay.innerHTML = '<div style="width:36px;height:36px;border:3px solid #e3e7ed;border-top-color:#315efb;border-radius:50%;animation:__frSpin__ 0.8s linear infinite"></div><div style="font-size:15px;font-weight:600;color:#737d8c">Yuklanmoqda...</div><style>@keyframes __frSpin__{to{transform:rotate(360deg)}}</style>';
-    document.documentElement.appendChild(overlay);
+    const attachOverlay = () => {
+      const host = document.documentElement || document.body;
+      if (host && !document.getElementById('__face_reg_loading__')) {
+        host.appendChild(overlay);
+      }
+    };
+    if (document.documentElement || document.body) {
+      attachOverlay();
+    } else {
+      document.addEventListener('DOMContentLoaded', attachOverlay, { once: true });
+    }
 
     let loadDone = false;
     const markLoaded = () => {
