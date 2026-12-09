@@ -67,6 +67,7 @@ const blockedCard = document.getElementById("blocked-card");
 const blockedStore = document.getElementById("blocked-store");
 const blockedMessage = document.getElementById("blocked-message");
 const backToLogin = document.getElementById("back-to-login");
+const blockedSettingsBtn = document.getElementById("blocked-settings-btn");
 
 const openSettingsBtn = document.getElementById("open-settings-btn");
 const settingsPasswordCard = document.getElementById("settings-password-card");
@@ -103,6 +104,7 @@ const settingsBackBtn = document.getElementById("settings-back-btn");
 let adminToken = null;
 let allStores = [];
 let savedStore = null;
+let blockedToken = null;
 let selectedStore = null;
 
 function localPhoneDigits(value) {
@@ -400,6 +402,7 @@ function showError(message) {
 
 function showBlocked(error) {
   showView("blocked");
+  blockedSettingsBtn.hidden = error?.code !== "storeNotConfigured" || !blockedToken;
   blockedStore.textContent = error.storeName ? `Xodim dorixonasi: ${error.storeName}` : "";
   const details = [];
   if (error.savedStoreName) {
@@ -411,6 +414,16 @@ function showBlocked(error) {
   ].join("\n");
 }
 
+blockedSettingsBtn.addEventListener("click", () => {
+  if (!blockedToken) return;
+  adminToken = blockedToken;
+  allStores = [];
+  setInlineMessage(settingsPasswordError, "");
+  settingsPasswordInput.value = "";
+  showView("settings-password");
+  settingsPasswordInput.focus();
+});
+
 openSettingsBtn?.addEventListener("click", () => {
   setInlineMessage(settingsPasswordError, "");
   settingsPasswordInput.value = "";
@@ -419,6 +432,11 @@ openSettingsBtn?.addEventListener("click", () => {
 });
 
 settingsPasswordCancel.addEventListener("click", () => {
+  if (blockedToken) {
+    adminToken = null;
+    showView("blocked");
+    return;
+  }
   showView("login");
 });
 
@@ -454,6 +472,8 @@ settingsPasswordCard.addEventListener("submit", (event) => {
 });
 
 settingsBackBtn.addEventListener("click", () => {
+  adminToken = null;
+  blockedToken = null;
   showView("login");
 });
 
@@ -588,6 +608,8 @@ saveStoreBtn.addEventListener("click", async () => {
 });
 
 backToLogin.addEventListener("click", () => {
+  blockedToken = null;
+  adminToken = null;
   showView("login");
   passwordInput.value = "";
   submitButton.disabled = false;
@@ -622,7 +644,9 @@ form.addEventListener("submit", async (event) => {
   try {
     const token = await login(`998${digits}`, passwordInput.value);
     if (!token) throw new Error("Server token qaytarmadi");
+    blockedToken = token;
     await invoke("validate_and_open", { token });
+    blockedToken = null;
   } catch (error) {
     if (
       ["storeNotConfigured", "storeNotAssigned", "storeMismatch"].includes(
