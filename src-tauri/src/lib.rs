@@ -606,7 +606,12 @@ fn validate_saved_store(app: &tauri::AppHandle, employee: &Value) -> Result<(), 
     let saved = match read_store_config(app) {
         Ok(Some(cfg)) => cfg,
         Ok(None) => {
-            return Ok(());
+            return Err(LoginError {
+                code: "storeNotConfigured",
+                message: "Bu qurilmaga dorixona biriktirilmagan. Sozlamalardan dorixonani tanlang.".to_owned(),
+                store_name,
+                saved_store_name: None,
+            });
         }
         Err(err) => {
             return Err(LoginError::simple("internal", err));
